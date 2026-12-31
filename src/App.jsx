@@ -2238,7 +2238,6 @@ function Teachers({ data, persist, notify, user, accounts, saveAccounts }) {
           <TeacherFormBody t={modal} onSave={save} onClose={() => setModal(null)} />
         </Modal>
       )}
-}
     </div>
   );
 }
