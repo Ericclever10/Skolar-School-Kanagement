@@ -563,13 +563,13 @@ export default function App() {
     const school = next.find((s) => s.id === user?.schoolId);
     if (!school) return;
     setSchools(next);
-    const { error } = await supabase.from("schools").update({
-      logo_data_url: school.logoDataUrl ?? null,
-      plan: school.plan,
-      trial_start_date: school.trialStartDate,
-      subscription_expires_at: school.subscriptionExpiresAt
-    }).eq("id", school.id);
-    if (error) { console.error(error); notify("School settings could not be saved: " + error.message); }
+    const { error } = await supabase.rpc("skolar_update_school_logo", {
+      p_logo_data_url: school.logoDataUrl ?? null
+    });
+    if (error) {
+      console.error(error);
+      notify("School logo could not be saved. Run the Skolar security SQL migration in Supabase first.");
+    }
   };
 
   const handleLogout = async () => {
@@ -589,20 +589,10 @@ export default function App() {
     try { localStorage.setItem("skolar-used-payment-codes", JSON.stringify(next)); } catch {}
   };
 
-  const activateSubscription = (plan, code) => {
-    if (!schools.length) return { ok: false, error: "School details are still loading." };
-    const normalized = code.trim().toUpperCase();
-    if (!normalized) return { ok: false, error: "Enter the M-Pesa confirmation code." };
-    if (usedCodes.includes(normalized)) return { ok: false, error: "This code has already been used." };
-    const current = schools[0];
-    const base = current.subscriptionExpiresAt && new Date(current.subscriptionExpiresAt).getTime() > Date.now() ? new Date(current.subscriptionExpiresAt) : new Date();
-    const expires = new Date(base);
-    if (plan === "monthly") expires.setDate(expires.getDate() + 30); else expires.setFullYear(expires.getFullYear() + 1);
-    const next = [{ ...current, plan, subscriptionExpiresAt: expires.toISOString() }];
-    saveSchools(next); saveUsedCodes([...usedCodes, normalized]);
-    notify("Subscription details updated. Payment verification is still manual.");
-    return { ok: true };
-  };
+  const activateSubscription = () => ({
+    ok: false,
+    error: "Automatic payment verification is not connected yet. Your subscription will not be activated until a secure M-Pesa verification process is configured."
+  });
 
   if (!sessionChecked) return <div className="min-h-screen flex items-center justify-center bg-slate-900 text-slate-400 text-sm">Loading…</div>;
   if (!user) return <AuthGate onLogin={handleLogin} />;
