@@ -2202,7 +2202,6 @@ function blankTeacherAccount() { return { name: "", email: "", username: "", pas
 
 function Teachers({ data, persist, notify, user, accounts, saveAccounts }) {
   const [modal, setModal] = useState(null);
-  const [accountModal, setAccountModal] = useState(null);
   const isOwner = user && (user.role === "Super Admin" || user.role === "Admin");
 
   const save = (t) => {
@@ -2220,25 +2219,15 @@ function Teachers({ data, persist, notify, user, accounts, saveAccounts }) {
     notify("Teacher moved to trash — restore it from School Profile within 30 days");
   };
 
-  const registerAccount = (f, setError) => {
-    const uname = f.username.trim().toLowerCase();
-    if (!f.name.trim() || !uname || !f.password) { setError("Name, username and password are required."); return; }
-    if (accounts.some((a) => a.username === uname)) { setError("That username is already taken."); return; }
-    const account = { id: uid(), name: f.name.trim(), email: f.email.trim(), username: uname, password: f.password, role: "Teacher", schoolId: user.schoolId };
-    saveAccounts([...accounts, account]);
-    persist({ ...data, teachers: [...data.teachers, { id: uid(), name: f.name.trim(), subject: f.subject, email: f.email.trim(), phone: "", classesAssigned: f.classesAssigned, accountId: account.id }] });
-    notify(`Teacher account created — share the username "${uname}" and password with them`);
-    setAccountModal(null);
-  };
+
 
   return (
     <div>
       <div className="flex justify-end gap-2 mb-4">
         <Btn variant="secondary" onClick={() => setModal(blankTeacher())}><Plus size={15} /> Add teacher profile</Btn>
-        {isOwner && <Btn onClick={() => setAccountModal(blankTeacherAccount())}><UserPlus size={15} /> Register teacher account</Btn>}
       </div>
       {data.teachers.length === 0 ? (
-        <EmptyState icon={GraduationCap} title="No teachers added yet" hint={isOwner ? "Register a teacher account to give them login access, or add a profile-only record." : undefined} />
+        <EmptyState icon={GraduationCap} title="No teachers added yet" hint="Add teacher profiles here. Teachers should create their own secure account using the school join code." />
       ) : (
         <div className="bg-white rounded-xl border border-slate-200 divide-y divide-slate-100">
           {data.teachers.map((t) => (
@@ -2259,11 +2248,7 @@ function Teachers({ data, persist, notify, user, accounts, saveAccounts }) {
           <TeacherFormBody t={modal} onSave={save} onClose={() => setModal(null)} />
         </Modal>
       )}
-      {accountModal && (
-        <Modal title="Register teacher account" onClose={() => setAccountModal(null)}>
-          <TeacherAccountFormBody f={accountModal} onSave={registerAccount} onClose={() => setAccountModal(null)} />
-        </Modal>
-      )}
+}
     </div>
   );
 }
