@@ -429,7 +429,7 @@ function AuthGate({ onLogin }) {
           signup_mode: path,
           full_name: form.name.trim(),
           phone: form.phone.trim(),
-          username: form.username.trim().toLowerCase(),
+          username: form.username.trim().toLowerCase() || null,
           ...(path === "register" ? { school_name: form.schoolName.trim() } : { school_code: form.code.trim().toUpperCase() })
         };
         const { data, error: authError } = await supabase.auth.signUp({ email, password: form.password, options: { data: metadata } });
