@@ -1,5 +1,6 @@
 import React, { useState, useEffect, useMemo, useRef } from "react";
 import * as XLSX from "xlsx";
+import { supabase } from "./lib/supabase.js";
 import { BarChart, Bar, LineChart, Line, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer } from "recharts";
 import {
   Users, GraduationCap, ClipboardList, Upload, MessageSquare,
@@ -401,97 +402,48 @@ function SubscriptionGate({ school, isOwner, onActivate, onLogout }) {
   );
 }
 
-function AuthGate({ onLogin, accounts, saveAccounts, schools, saveSchools }) {
-  const [mode, setMode] = useState("login"); // login | signup
-  const [path, setPath] = useState("register"); // register | join  (signup only)
-  const [form, setForm] = useState({ name: "Eric Mutua", email: "ericmutua064@gmail.com", phone: "0795864556", username: "", password: "", schoolName: "", code: "", role: "Teacher" });
+function AuthGate({ onLogin }) {
+  const [mode, setMode] = useState("login");
+  const [path, setPath] = useState("register");
+  const [form, setForm] = useState({ name: "", email: "", phone: "", username: "", password: "", schoolName: "", code: "" });
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
-  const [remember, setRemember] = useState(true);
-  const [autoLoginTried, setAutoLoginTried] = useState(false);
-  const [checkingSaved, setCheckingSaved] = useState(true);
-
-  // Pre-fill (and try) remembered credentials from a previous login on this device.
-  // A short safety timeout guarantees the form is always usable even if storage is slow or unavailable.
-  useEffect(() => {
-    let done = false;
-    const finish = () => { if (!done) { done = true; setCheckingSaved(false); } };
-    const safety = setTimeout(finish, 2500);
-    (async () => {
-      try {
-        const res = await window.storage.get(REMEMBER_KEY, false);
-        if (res && res.value) {
-          const saved = JSON.parse(res.value);
-          setForm((f) => ({ ...f, username: saved.username, password: saved.password }));
-        }
-      } catch (e) {
-        // nothing remembered yet
-      }
-      clearTimeout(safety);
-      finish();
-    })();
-  }, []);
-
-  // Once accounts are loaded and we have remembered credentials pre-filled, log in automatically.
-  const attemptingAutoLogin = !checkingSaved && !autoLoginTried && !!accounts && !!form.username && !!form.password;
-  useEffect(() => {
-    if (checkingSaved || autoLoginTried || !accounts || !form.username || !form.password) return;
-    setAutoLoginTried(true);
-    const account = accounts.find((a) => a.username === form.username && a.password === form.password);
-    if (account) onLogin(account);
-  }, [checkingSaved, accounts, form.username, form.password, autoLoginTried]);
-
-  const set = (k) => (e) => setForm({ ...form, [k]: e.target.value });
-
-  const rememberCredentials = (uname, pwd) => {
-    if (remember) {
-      window.storage.set(REMEMBER_KEY, JSON.stringify({ username: uname, password: pwd }), false).catch(() => {});
-    } else {
-      window.storage.delete(REMEMBER_KEY, false).catch(() => {});
-    }
-  };
+  const [notice, setNotice] = useState("");
+  const set = (k) => (e) => setForm((f) => ({ ...f, [k]: e.target.value }));
 
   const submit = async () => {
-    setError("");
-    if (!accounts || !schools) return;
+    setError(""); setNotice("");
+    const email = form.email.trim().toLowerCase();
+    if (!email || !form.password) { setError("Enter your email and password."); return; }
     setBusy(true);
-    const uname = form.username.trim().toLowerCase();
-
-    if (mode === "login") {
-      const account = accounts.find((a) => a.username === uname && a.password === form.password);
-      if (!account) { setError("Username or password is incorrect."); setBusy(false); return; }
-      rememberCredentials(uname, form.password);
-      onLogin(account);
-      setBusy(false);
-      return;
-    }
-
-    // --- signup ---
-    if (!form.name.trim() || !uname || !form.password) { setError("Please fill in your name, username and password."); setBusy(false); return; }
-    if (accounts.some((a) => a.username === uname)) { setError("That username is already taken."); setBusy(false); return; }
-
-    if (path === "register") {
-      if (!form.schoolName.trim()) { setError("Give your school a name."); setBusy(false); return; }
-      const school = { id: uid(), name: form.schoolName.trim(), code: generateSchoolCode(schools), ownerId: "", createdAt: new Date().toISOString(), trialStartDate: new Date().toISOString(), plan: "trial", subscriptionExpiresAt: null };
-      const account = { id: uid(), name: form.name.trim(), email: form.email.trim(), phone: form.phone.trim(), username: uname, password: form.password, role: "Super Admin", schoolId: school.id };
-      school.ownerId = account.id;
-      // These update local state immediately and try to persist in the background — signup
-      // succeeds either way, so a storage hiccup never blocks you from using the app.
-      await saveSchools([...schools, school]);
-      await saveAccounts([...accounts, account]);
-      rememberCredentials(uname, form.password);
-      onLogin(account);
-    } else {
-      const code = form.code.trim().toUpperCase();
-      const school = schools.find((s) => s.code === code);
-      if (!school) { setError("That school code doesn't match any school. Double-check it with your admin."); setBusy(false); return; }
-      const account = { id: uid(), name: form.name.trim(), email: form.email.trim(), phone: form.phone.trim(), username: uname, password: form.password, role: form.role, schoolId: school.id };
-      await saveAccounts([...accounts, account]);
-      addTeacherProfileToSchool(school.id, account);
-      rememberCredentials(uname, form.password);
-      onLogin(account);
-    }
-    setBusy(false);
+    try {
+      if (mode === "login") {
+        const { data, error: authError } = await supabase.auth.signInWithPassword({ email, password: form.password });
+        if (authError) throw authError;
+        if (data.user) await onLogin(data.user);
+      } else {
+        if (!form.name.trim()) throw new Error("Enter your full name.");
+        if (path === "register" && !form.schoolName.trim()) throw new Error("Enter your school name.");
+        if (path === "join" && !form.code.trim()) throw new Error("Enter your school's six-character code.");
+        const metadata = {
+          signup_mode: path,
+          full_name: form.name.trim(),
+          phone: form.phone.trim(),
+          username: form.username.trim().toLowerCase(),
+          ...(path === "register" ? { school_name: form.schoolName.trim() } : { school_code: form.code.trim().toUpperCase() })
+        };
+        const { data, error: authError } = await supabase.auth.signUp({ email, password: form.password, options: { data: metadata } });
+        if (authError) throw authError;
+        if (data.session && data.user) {
+          await onLogin(data.user);
+          setNotice("Your Skolar account has been created.");
+        } else {
+          setNotice("Account created. Check your email to confirm your address, then return here and log in.");
+        }
+      }
+    } catch (e) {
+      setError(e?.message || "Authentication failed. Please try again.");
+    } finally { setBusy(false); }
   };
 
   return (
@@ -502,112 +454,29 @@ function AuthGate({ onLogin, accounts, saveAccounts, schools, saveSchools }) {
           <h1 className="text-white font-bold text-2xl mt-3" style={serifStyle()}>Skolar</h1>
           <p className="text-slate-400 text-sm">School records &amp; reporting</p>
         </div>
-
         <div className="bg-white rounded-2xl shadow-2xl p-6">
-          {attemptingAutoLogin && (
-            <p className="text-xs text-emerald-700 bg-emerald-50 rounded-md px-2.5 py-1.5 mb-3">Signing you in with your saved login…</p>
-          )}
           <div className="flex mb-5 bg-slate-100 rounded-lg p-1">
-            {["login", "signup"].map((m) => (
-              <button key={m} onClick={() => { setMode(m); setError(""); }} className={`flex-1 py-1.5 rounded-md text-sm font-semibold transition-colors ${mode === m ? "bg-white text-emerald-800 shadow-sm" : "text-slate-500"}`}>
-                {m === "login" ? "Log in" : "Create account"}
-              </button>
-            ))}
+            {["login", "signup"].map((m) => <button key={m} onClick={() => { setMode(m); setError(""); setNotice(""); }} className={`flex-1 py-1.5 rounded-md text-sm font-semibold ${mode === m ? "bg-white text-emerald-800 shadow-sm" : "text-slate-500"}`}>{m === "login" ? "Log in" : "Create account"}</button>)}
           </div>
-
           {mode === "signup" && (
-            <div className="grid grid-cols-2 gap-2 mb-4">
-              <button
-                onClick={() => { setPath("register"); setError(""); }}
-                className={`text-left rounded-lg border p-2.5 text-xs transition-colors ${path === "register" ? "border-emerald-700 bg-emerald-50" : "border-slate-200"}`}
-              >
-                <ShieldCheck size={15} className={path === "register" ? "text-emerald-800 mb-1" : "text-slate-400 mb-1"} />
-                <p className="font-semibold text-slate-800">Register my school</p>
-                <p className="text-slate-500">Sets you up as Super Admin, full access</p>
-              </button>
-              <button
-                onClick={() => { setPath("join"); setError(""); }}
-                className={`text-left rounded-lg border p-2.5 text-xs transition-colors ${path === "join" ? "border-emerald-700 bg-emerald-50" : "border-slate-200"}`}
-              >
-                <UserPlus size={15} className={path === "join" ? "text-emerald-800 mb-1" : "text-slate-400 mb-1"} />
-                <p className="font-semibold text-slate-800">Join with a code</p>
-                <p className="text-slate-500">My school's admin gave me a code (works from your own account for now)</p>
-              </button>
-            </div>
-          )}
-
-          <div>
-            {mode === "signup" && (
-              <>
-                <Field label="Full name">
-                  <div className="relative"><UserCircle size={15} className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" /><input className={`${inputCls} pl-9`} value={form.name} onChange={set("name")} autoComplete="name" placeholder="e.g. Mrs. Adaeze Obi" /></div>
-                </Field>
-                <Field label="Email">
-                  <div className="relative"><Mail size={15} className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" /><input type="email" className={`${inputCls} pl-9`} value={form.email} onChange={set("email")} autoComplete="email" placeholder="you@school.edu" /></div>
-                </Field>
-                <Field label="Phone">
-                  <div className="relative"><Phone size={15} className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" /><input type="tel" className={`${inputCls} pl-9`} value={form.phone} onChange={set("phone")} autoComplete="tel" placeholder="e.g. 0700 000 000" /></div>
-                </Field>
-                {path === "register" ? (
-                  <Field label="School name">
-                    <div className="relative"><School size={15} className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" /><input className={`${inputCls} pl-9`} value={form.schoolName} onChange={set("schoolName")} placeholder="e.g. Greenfield Academy" /></div>
-                  </Field>
-                ) : (
-                  <>
-                    <Field label="School code">
-                      <div className="relative"><KeyRound size={15} className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" /><input className={`${inputCls} pl-9 uppercase tracking-widest`} value={form.code} onChange={set("code")} placeholder="e.g. 7K2QXR" maxLength={6} /></div>
-                    </Field>
-                    <Field label="Your role at this school">
-                      <div className="grid grid-cols-3 gap-1.5">
-                        {["Teacher", "Admin", "Registrar"].map((r) => (
-                          <button
-                            key={r}
-                            type="button"
-                            onClick={() => setForm({ ...form, role: r })}
-                            className={`py-1.5 rounded-md text-xs font-semibold border transition-colors ${form.role === r ? "bg-emerald-800 text-white border-emerald-800" : "bg-white text-slate-600 border-slate-300"}`}
-                          >
-                            {r}
-                          </button>
-                        ))}
-                      </div>
-                    </Field>
-                  </>
-                )}
-              </>
-            )}
-            <Field label="Username">
-              <input className={inputCls} value={form.username} onChange={set("username")} autoCapitalize="none" autoComplete="username" placeholder="e.g. aobi" />
-            </Field>
-            <Field label="Password">
-              <div className="relative">
-                <Lock size={15} className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" />
-                <input
-                  type="password"
-                  className={`${inputCls} pl-9`}
-                  value={form.password}
-                  onChange={set("password")}
-                  placeholder="••••••••"
-                  autoComplete={mode === "login" ? "current-password" : "new-password"}
-                  onKeyDown={(e) => { if (e.key === "Enter") submit(); }}
-                />
+            <>
+              <div className="grid grid-cols-2 gap-2 mb-4">
+                <button onClick={() => setPath("register")} className={`text-left rounded-lg border p-2.5 text-xs ${path === "register" ? "border-emerald-700 bg-emerald-50" : "border-slate-200"}`}><ShieldCheck size={15} /><b className="block mt-1">Register my school</b><span className="text-slate-500">Create a new school</span></button>
+                <button onClick={() => setPath("join")} className={`text-left rounded-lg border p-2.5 text-xs ${path === "join" ? "border-emerald-700 bg-emerald-50" : "border-slate-200"}`}><UserPlus size={15} /><b className="block mt-1">Join with a code</b><span className="text-slate-500">Join an existing school</span></button>
               </div>
-            </Field>
-
-            <label className="flex items-center gap-2 text-xs text-slate-600 mb-4 cursor-pointer select-none">
-              <input type="checkbox" checked={remember} onChange={(e) => setRemember(e.target.checked)} className="accent-emerald-700" />
-              Remember my login on this device
-            </label>
-
-            {error && <p className="text-xs text-red-600 mb-3 flex items-center gap-1"><AlertCircle size={13} /> {error}</p>}
-
-            <Btn onClick={submit} className="w-full justify-center" disabled={busy || !accounts}>
-              {busy ? "Please wait…" : mode === "login" ? "Log in" : path === "register" ? "Create school & account" : "Join school"}
-            </Btn>
-          </div>
+              <Field label="Full name"><input className={inputCls} value={form.name} onChange={set("name")} autoComplete="name" /></Field>
+              <Field label="Phone"><input type="tel" className={inputCls} value={form.phone} onChange={set("phone")} autoComplete="tel" /></Field>
+              <Field label="Username (optional)"><input className={inputCls} value={form.username} onChange={set("username")} autoCapitalize="none" /></Field>
+              {path === "register" ? <Field label="School name"><input className={inputCls} value={form.schoolName} onChange={set("schoolName")} /></Field> : <Field label="School code"><input className={inputCls + " uppercase tracking-widest"} value={form.code} onChange={set("code")} maxLength={6} /></Field>}
+            </>
+          )}
+          <Field label="Email address"><input type="email" className={inputCls} value={form.email} onChange={set("email")} autoComplete="email" autoCapitalize="none" /></Field>
+          <Field label="Password"><input type="password" className={inputCls} value={form.password} onChange={set("password")} autoComplete={mode === "login" ? "current-password" : "new-password"} onKeyDown={(e) => { if (e.key === "Enter") submit(); }} /></Field>
+          {notice && <p className="text-xs text-emerald-700 bg-emerald-50 rounded-md p-2 mb-3">{notice}</p>}
+          {error && <p className="text-xs text-red-600 mb-3 flex items-center gap-1"><AlertCircle size={13} /> {error}</p>}
+          <Btn onClick={submit} className="w-full justify-center" disabled={busy}>{busy ? "Please wait…" : mode === "login" ? "Log in" : path === "register" ? "Create school & account" : "Join school"}</Btn>
         </div>
-        <p className="text-slate-500 text-[11px] text-center mt-4 leading-relaxed">
-          This login is a lightweight access gate for your school team, not bank-grade security — avoid reusing a sensitive password here. With "Remember my login" checked, your username and password are saved on this device so the app can sign you straight into your dashboard next time. Log out to clear it.
-        </p>
+        <p className="text-slate-500 text-[11px] text-center mt-4">Your account is secured by Supabase Authentication. Use your email address to log in.</p>
       </div>
     </div>
   );
@@ -636,158 +505,113 @@ const TABS = [
 export default function App() {
   const [user, setUser] = useState(null);
   const [sessionChecked, setSessionChecked] = useState(false);
-  const [accounts, setAccounts] = useState(null);
-  const [schools, setSchools] = useState(null);
-  const [usedCodes, setUsedCodes] = useState(null);
+  const [accounts, setAccounts] = useState([]);
+  const [schools, setSchools] = useState([]);
+  const [usedCodes, setUsedCodes] = useState([]);
   const [data, setData] = useState(emptyState);
   const [loaded, setLoaded] = useState(false);
   const [tab, setTab] = useState("dashboard");
   const [toast, setToast] = useState("");
 
-  const safeGet = async (key, shared) => {
+  const notify = (m) => setToast(m);
+
+  const loadAuthUser = async (authUser) => {
+    if (!authUser) { setUser(null); setAccounts([]); setSchools([]); setData(emptyState); setLoaded(false); return; }
     try {
-      const timeout = new Promise((resolve) => setTimeout(() => resolve(null), 4000));
-      const res = await Promise.race([window.storage.get(key, shared), timeout]);
-      return res && res.value ? res.value : null;
+      const { data: profile, error: profileError } = await supabase.from("profiles").select("*").eq("id", authUser.id).single();
+      if (profileError) throw new Error(profileError.message.includes("0 rows") ? "Your account profile is not ready yet. Confirm your email if required, then log in again." : profileError.message);
+      const { data: schoolRow, error: schoolError } = await supabase.from("schools").select("*").eq("id", profile.school_id).single();
+      if (schoolError) throw schoolError;
+      const { data: schoolDataRow, error: dataError } = await supabase.from("school_data").select("data").eq("school_id", profile.school_id).single();
+      if (dataError) throw dataError;
+      const mappedUser = { id: authUser.id, name: profile.full_name || authUser.email, email: authUser.email, phone: profile.phone || "", username: profile.username || "", role: profile.role || "Teacher", schoolId: profile.school_id };
+      const mappedSchool = { id: schoolRow.id, name: schoolRow.name, code: schoolRow.school_code, ownerId: schoolRow.owner_id, logoDataUrl: schoolRow.logo_data_url, plan: schoolRow.plan, trialStartDate: schoolRow.trial_start_date, subscriptionExpiresAt: schoolRow.subscription_expires_at };
+      setUser(mappedUser); setAccounts([mappedUser]); setSchools([mappedSchool]);
+      setData({ ...emptyState, ...(schoolDataRow?.data || {}) }); setLoaded(true);
     } catch (e) {
-      return null;
+      console.error("Skolar account loading failed", e);
+      notify(e?.message || "Could not load your school account.");
+      setUser(null); setLoaded(false);
     }
   };
 
-  // Fetch session, accounts, schools, and used payment codes all at once (in parallel) so the login screen appears fast.
   useEffect(() => {
-    (async () => {
-      const [sessionRaw, accountsRaw, schoolsRaw, codesRaw] = await Promise.all([
-        safeGet(SESSION_KEY, false),
-        safeGet(ACCOUNTS_KEY, false),
-        safeGet(SCHOOLS_KEY, false),
-        safeGet(PAYMENT_CODES_KEY, false),
-      ]);
-
-      const accountList = accountsRaw ? JSON.parse(accountsRaw) : [];
-      const schoolList = schoolsRaw ? JSON.parse(schoolsRaw) : [];
-      setAccounts(accountList);
-      setSchools(schoolList);
-      setUsedCodes(codesRaw ? JSON.parse(codesRaw) : []);
-
-      if (sessionRaw) {
-        const { id } = JSON.parse(sessionRaw);
-        const account = accountList.find((a) => a.id === id);
-        if (account) setUser(account);
-      }
-      setSessionChecked(true);
-    })();
+    let alive = true;
+    const load = async () => {
+      const { data: { session }, error } = await supabase.auth.getSession();
+      if (!alive) return;
+      if (error) notify(error.message);
+      if (session?.user) await loadAuthUser(session.user);
+      if (alive) setSessionChecked(true);
+    };
+    load();
+    const { data: { subscription } } = supabase.auth.onAuthStateChange((_event, session) => {
+      if (!alive) return;
+      if (session?.user) { Promise.resolve().then(() => loadAuthUser(session.user)); }
+      else { setUser(null); setLoaded(false); setAccounts([]); setSchools([]); setData(emptyState); }
+    });
+    return () => { alive = false; subscription.unsubscribe(); };
   }, []);
 
-  // Once we know which school the logged-in user belongs to, load that school's data.
-  useEffect(() => {
-    if (!user) return;
-    setLoaded(false);
-    (async () => {
-      const raw = await safeGet(schoolDataKey(user.schoolId), false);
-      setData(raw ? { ...emptyState, ...JSON.parse(raw) } : emptyState);
-      setLoaded(true);
-    })();
-  }, [user]);
+  const handleLogin = async (authUser) => { await loadAuthUser(authUser); };
 
-  const handleLogin = (account) => {
-    setUser(account);
-    window.storage.set(SESSION_KEY, JSON.stringify({ id: account.id }), false).catch((e) => console.error("Couldn't save session", e));
-  };
-
-  const saveAccounts = async (next) => {
-    setAccounts(next);
-    try {
-      await window.storage.set(ACCOUNTS_KEY, JSON.stringify(next), false);
-    } catch (e) {
-      // Persistence failed, but the account still exists in memory for this session,
-      // so signup/login keep working even if it won't be remembered next time.
-      console.error("Couldn't persist accounts", e);
-    }
+  const saveAccounts = async () => {
+    notify("Staff accounts must register through Supabase using the school's join code. No passwords are stored in Skolar.");
   };
 
   const saveSchools = async (next) => {
+    const school = next.find((s) => s.id === user?.schoolId);
+    if (!school) return;
     setSchools(next);
-    try {
-      await window.storage.set(SCHOOLS_KEY, JSON.stringify(next), false);
-    } catch (e) {
-      console.error("Couldn't persist schools", e);
-    }
+    const { error } = await supabase.from("schools").update({
+      logo_data_url: school.logoDataUrl ?? null,
+      plan: school.plan,
+      trial_start_date: school.trialStartDate,
+      subscription_expires_at: school.subscriptionExpiresAt
+    }).eq("id", school.id);
+    if (error) { console.error(error); notify("School settings could not be saved: " + error.message); }
   };
 
   const handleLogout = async () => {
-    setUser(null);
-    setLoaded(false);
-    try {
-      await window.storage.delete(SESSION_KEY, false);
-      await window.storage.delete(REMEMBER_KEY, false);
-    } catch (e) {
-      // ignore
-    }
+    await supabase.auth.signOut();
+    setUser(null); setLoaded(false); setData(emptyState);
   };
 
   const persist = async (next) => {
+    if (!user?.schoolId) return;
     setData(next);
-    try {
-      await window.storage.set(schoolDataKey(user.schoolId), JSON.stringify(next), false);
-    } catch (e) {
-      console.error("Storage save failed", e);
-    }
+    const { error } = await supabase.from("school_data").update({ data: next, updated_at: new Date().toISOString() }).eq("school_id", user.schoolId);
+    if (error) { console.error("School data save failed", error); notify("Save failed: " + error.message + ". Your changes remain on screen; retry after checking your connection."); }
   };
 
   const saveUsedCodes = async (next) => {
     setUsedCodes(next);
-    try {
-      await window.storage.set(PAYMENT_CODES_KEY, JSON.stringify(next), false);
-    } catch (e) {
-      console.error("Couldn't persist used payment codes", e);
-    }
+    try { localStorage.setItem("skolar-used-payment-codes", JSON.stringify(next)); } catch {}
   };
 
   const activateSubscription = (plan, code) => {
-    if (!schools || !usedCodes) return { ok: false, error: "Still loading — try again in a moment." };
+    if (!schools.length) return { ok: false, error: "School details are still loading." };
     const normalized = code.trim().toUpperCase();
-    if (!normalized) return { ok: false, error: "Enter the M-Pesa confirmation code from your payment message." };
-    if (usedCodes.includes(normalized)) return { ok: false, error: "This code has already been used to activate a subscription. Each payment code can only be used once." };
-
-    const currentSchoolRecord = schools.find((s) => s.id === user.schoolId);
-    const base = (currentSchoolRecord && currentSchoolRecord.subscriptionExpiresAt && new Date(currentSchoolRecord.subscriptionExpiresAt).getTime() > Date.now())
-      ? new Date(currentSchoolRecord.subscriptionExpiresAt)
-      : new Date();
+    if (!normalized) return { ok: false, error: "Enter the M-Pesa confirmation code." };
+    if (usedCodes.includes(normalized)) return { ok: false, error: "This code has already been used." };
+    const current = schools[0];
+    const base = current.subscriptionExpiresAt && new Date(current.subscriptionExpiresAt).getTime() > Date.now() ? new Date(current.subscriptionExpiresAt) : new Date();
     const expires = new Date(base);
-    if (plan === "monthly") expires.setDate(expires.getDate() + 30);
-    else expires.setFullYear(expires.getFullYear() + 1);
-    const next = schools.map((s) => (s.id === user.schoolId ? { ...s, plan, subscriptionExpiresAt: expires.toISOString() } : s));
-    saveSchools(next);
-    saveUsedCodes([...usedCodes, normalized]);
-    notify(`Subscription activated (${plan === "monthly" ? "Monthly" : "Yearly"}) — thank you!`);
+    if (plan === "monthly") expires.setDate(expires.getDate() + 30); else expires.setFullYear(expires.getFullYear() + 1);
+    const next = [{ ...current, plan, subscriptionExpiresAt: expires.toISOString() }];
+    saveSchools(next); saveUsedCodes([...usedCodes, normalized]);
+    notify("Subscription details updated. Payment verification is still manual.");
     return { ok: true };
   };
 
-  const notify = (m) => setToast(m);
+  if (!sessionChecked) return <div className="min-h-screen flex items-center justify-center bg-slate-900 text-slate-400 text-sm">Loading…</div>;
+  if (!user) return <AuthGate onLogin={handleLogin} />;
+  if (!loaded) return <div className="min-h-screen flex items-center justify-center bg-stone-50 text-slate-400 text-sm">Loading your school's records…</div>;
 
-  if (!sessionChecked) {
-    return <div className="min-h-screen flex items-center justify-center bg-slate-900 text-slate-400 text-sm">Loading…</div>;
-  }
-
-  if (!user) return <AuthGate onLogin={handleLogin} accounts={accounts} saveAccounts={saveAccounts} schools={schools} saveSchools={saveSchools} />;
-
-  if (!loaded) {
-    return <div className="min-h-screen flex items-center justify-center bg-stone-50 text-slate-400 text-sm">Loading your school's records…</div>;
-  }
-
-  const currentSchool = (schools || []).find((s) => s.id === user.schoolId);
+  const currentSchool = schools[0];
   const isOwnerUser = currentSchool && user.id === currentSchool.ownerId;
-
   if (currentSchool && !subscriptionActive(currentSchool)) {
-    return (
-      <SubscriptionGate
-        school={currentSchool}
-        isOwner={isOwnerUser}
-        onActivate={activateSubscription}
-        onLogout={handleLogout}
-      />
-    );
+    return <SubscriptionGate school={currentSchool} isOwner={isOwnerUser} onActivate={activateSubscription} onLogout={handleLogout} />;
   }
 
   return (
@@ -796,31 +620,15 @@ export default function App() {
         <div className="max-w-5xl mx-auto px-4 py-3 flex items-center gap-3">
           <Seal letter="S" logo={currentSchool?.logoDataUrl} />
           <div className="flex-1 min-w-0">
-            <h1 className="font-bold text-lg leading-tight flex items-center gap-1.5" style={serifStyle()}>
-              Skolar
-              {currentSchool && user.id === currentSchool.ownerId && <Star size={14} className="text-amber-400" fill="#fbbf24" />}
-            </h1>
-            <p className="text-[11px] text-slate-400 -mt-0.5 truncate">{currentSchool ? currentSchool.name : "…"} · {user.name} · {user.role}</p>
+            <h1 className="font-bold text-lg leading-tight flex items-center gap-1.5" style={serifStyle()}>Skolar {isOwnerUser && <Star size={14} className="text-amber-400" fill="#fbbf24" />}</h1>
+            <p className="text-[11px] text-slate-400 -mt-0.5 truncate">{currentSchool?.name || "School"} · {user.name} · {user.role}</p>
           </div>
-          <button onClick={handleLogout} title="Log out" className="p-2 rounded-full hover:bg-white/10 text-slate-300">
-            <LogOut size={16} />
-          </button>
+          <button onClick={handleLogout} title="Log out" className="p-2 rounded-full hover:bg-white/10 text-slate-300"><LogOut size={16} /></button>
         </div>
         <nav className="max-w-5xl mx-auto px-2 flex overflow-x-auto no-scrollbar border-t border-slate-700/60">
-          {TABS.map((t) => (
-            <button
-              key={t.id}
-              onClick={() => setTab(t.id)}
-              className={`flex items-center gap-1.5 px-3.5 py-2.5 text-xs font-medium whitespace-nowrap border-b-2 transition-colors ${
-                tab === t.id ? "border-amber-400 text-amber-300" : "border-transparent text-slate-300 hover:text-white"
-              }`}
-            >
-              <t.icon size={14} /> {t.label}
-            </button>
-          ))}
+          {TABS.map((t) => <button key={t.id} onClick={() => setTab(t.id)} className={`flex items-center gap-1.5 px-3.5 py-2.5 text-xs font-medium whitespace-nowrap border-b-2 ${tab === t.id ? "border-amber-400 text-amber-300" : "border-transparent text-slate-300 hover:text-white"}`}><t.icon size={14} /> {t.label}</button>)}
         </nav>
       </header>
-
       <main className="max-w-5xl mx-auto px-4 pt-5">
         {tab === "dashboard" && <Dashboard data={data} setTab={setTab} user={user} school={currentSchool} onLogout={handleLogout} persist={persist} notify={notify} onActivateSubscription={activateSubscription} />}
         {tab === "profile" && <SchoolProfileTab school={currentSchool} schools={schools} saveSchools={saveSchools} user={user} notify={notify} data={data} persist={persist} />}
@@ -839,7 +647,6 @@ export default function App() {
         {tab === "reports" && <ReportCards data={data} school={currentSchool} persist={persist} notify={notify} user={user} />}
         {tab === "messages" && <Messages data={data} persist={persist} notify={notify} />}
       </main>
-
       <Toast msg={toast} onDone={() => setToast("")} />
     </div>
   );
