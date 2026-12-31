@@ -28,3 +28,4 @@ The production files are created in `dist/`.
 ## Important data note
 
 This version stores data in each browser's localStorage. It is suitable for a demo/static deployment, but it is **not** a shared school database. For real multi-user accounts and shared records across phones/computers, connect the app to Supabase (authentication + database) in the next step.
+Skolar development preview setup.
